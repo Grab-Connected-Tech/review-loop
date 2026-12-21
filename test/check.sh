@@ -1,7 +1,8 @@
 #!/bin/bash
 # Runs ai-review against a throwaway repo with stub reviewer CLIs, so no quota is used.
 set -euo pipefail
-script="$(cd "$(dirname "$0")/.." && pwd)/bin/ai-review"
+repo_root="$(cd "$(dirname "$0")/.." && pwd)"
+script="$repo_root/bin/ai-review"
 tmp=$(mktemp -d); trap 'rm -rf "$tmp"' EXIT
 
 mkdir "$tmp/stub" "$tmp/repo"
@@ -146,5 +147,147 @@ grep -q "· codex ·" .git/ai-review.log || fail "env didn't override config"
 c --allow-empty -m "claude case"
 grep -q "claude case" <<<"$("$script" claude t)" || fail "claude review not returned"
 grep -q -- "--tools Read,Grep,Glob" "$STUB_ARGS" || fail "claude reviewer not read-only"
+
+# Installer: installs pi as an extension, cleans up our legacy prompt symlink, leaves user files alone.
+inst_home="$tmp/inst-home"
+pi_agent="$tmp/pi-agent"
+mkdir -p "$inst_home" "$pi_agent/prompts"
+ln -s "$repo_root/commands/claude/review-loop.md" "$pi_agent/prompts/review-loop.md"
+HOME="$inst_home" XDG_CONFIG_HOME="$inst_home/.config" PI_CODING_AGENT_DIR="$pi_agent" \
+  "$repo_root/install.sh" --yes >/dev/null
+[ -L "$pi_agent/extensions/review-loop.ts" ] || fail "pi extension not symlinked"
+[ "$(readlink "$pi_agent/extensions/review-loop.ts")" = "$repo_root/commands/pi/review-loop.ts" ] || fail "pi extension symlink target wrong"
+[ ! -e "$pi_agent/prompts/review-loop.md" ] && [ ! -L "$pi_agent/prompts/review-loop.md" ] || fail "legacy pi prompt symlink not removed"
+echo "custom prompt" > "$pi_agent/prompts/review-loop.md"
+HOME="$inst_home" XDG_CONFIG_HOME="$inst_home/.config" PI_CODING_AGENT_DIR="$pi_agent" \
+  "$repo_root/install.sh" --uninstall >/dev/null
+[ ! -L "$pi_agent/extensions/review-loop.ts" ] || fail "pi extension not removed on uninstall"
+[ -f "$pi_agent/prompts/review-loop.md" ] || fail "uninstall removed user-owned pi prompt"
+
+# pi extension runtime check when Node supports stripping TypeScript types (Node >= 22.6).
+if command -v node >/dev/null 2>&1 && node --experimental-strip-types -e 'const x: number = 1; process.exit(x - 1)' 2>/dev/null; then
+  ext_repo="$tmp/ext-repo"
+  mkdir -p "$ext_repo"
+  (cd "$ext_repo" && git init -q && git -c user.email=t@t -c user.name=t commit -q --allow-empty -m init)
+  EXT_PATH="$repo_root/commands/pi/review-loop.ts" \
+  EXT_REPO="$ext_repo" \
+  EXT_PATH_PREFIX="$repo_root/bin:$tmp/stub" \
+  node --experimental-strip-types --input-type=module <<'NODE'
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
+
+const extPath = process.env.EXT_PATH;
+const repoDir = process.env.EXT_REPO;
+process.env.PATH = `${process.env.EXT_PATH_PREFIX}:${process.env.PATH ?? ""}`;
+
+const mod = await import(pathToFileURL(extPath).href);
+const commands = new Map();
+const handlers = new Map();
+const sentUser = [];
+const sentMsg = [];
+const notes = [];
+
+const pi = {
+  registerCommand(name, def) { commands.set(name, def); },
+  on(ev, fn) { handlers.set(ev, fn); },
+  sendUserMessage(content, opts) { sentUser.push({ content, opts }); },
+  sendMessage(msg, opts) { sentMsg.push({ msg, opts }); },
+};
+mod.default(pi);
+
+assert.ok(commands.has("review-loop"), "review-loop command missing");
+assert.ok(commands.has("review-loop-stop"), "review-loop-stop command missing");
+
+let idle = true;
+const ctx = {
+  cwd: repoDir,
+  hasUI: true,
+  isIdle: () => idle,
+  hasPendingMessages: () => false,
+  ui: {
+    notify(text, level) { notes.push({ text, level }); },
+    setStatus() {},
+  },
+};
+
+const assistantDone = (text) => ({
+  messages: [{ role: "assistant", stopReason: "stop", content: [{ type: "text", text }] }],
+});
+
+// Bad options fail fast without sending user messages.
+await commands.get("review-loop").handler("rounds=0 fix bug", ctx);
+assert.equal(sentUser.length, 0);
+await commands.get("review-loop").handler("reviewer=bogus fix bug", ctx);
+assert.equal(sentUser.length, 0);
+await commands.get("review-loop").handler("model= fix bug", ctx);
+assert.equal(sentUser.length, 0);
+
+// Valid start runs ai-review start and sends task prompt.
+await commands.get("review-loop").handler("rounds=3 reviewer=self model=nemochonk-nano:low add greeting", ctx);
+assert.equal(sentUser.length, 1);
+assert.match(sentUser[0].content, /add greeting/);
+
+// Uncommitted file triggers a follow-up commit nudge.
+writeFileSync(join(repoDir, "a.txt"), "hi\n");
+idle = false;
+await handlers.get("agent_end")(assistantDone("done"), ctx);
+assert.equal(sentUser.length, 2);
+assert.match(sentUser[1].content, /uncommitted changes/i);
+assert.equal(sentUser[1].opts?.deliverAs, "followUp");
+
+// Commit work: round 1 returns findings and passes --model and read-only tools to pi.
+execFileSync("git", ["add", "-A"], { cwd: repoDir });
+execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "Add greeting"], { cwd: repoDir });
+process.env.STUB_OUT = "1. a.txt:1: missing punctuation";
+await handlers.get("agent_end")(assistantDone("committed"), ctx);
+assert.equal(sentUser.length, 3);
+assert.match(sentUser[2].content, /missing punctuation/);
+const piArgs = readFileSync(process.env.STUB_ARGS, "utf8");
+assert.match(piArgs, /--model nemochonk-nano:low/);
+assert.match(piArgs, /--tools read,grep,find,ls/);
+
+// Round 2 returns LGTM and asks for the final summary table.
+writeFileSync(join(repoDir, "a.txt"), "hi!\n");
+execFileSync("git", ["add", "-A"], { cwd: repoDir });
+execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "Add punctuation"], { cwd: repoDir });
+process.env.STUB_OUT = "LGTM";
+await handlers.get("agent_end")(assistantDone("Fixed punctuation."), ctx);
+assert.equal(sentUser.length, 4);
+assert.match(sentUser[3].content, /LGTM/);
+assert.match(sentUser[3].content, /markdown table/i);
+
+// Final summary turn ends the loop cleanly.
+await handlers.get("agent_end")(assistantDone("| Finding | Result | Reason |"), ctx);
+assert.equal(sentUser.length, 4);
+
+// Round 1 immediate LGTM emits a display message without an extra LLM turn.
+idle = true;
+await commands.get("review-loop").handler("reviewer=self add second file", ctx);
+assert.equal(sentUser.length, 5);
+writeFileSync(join(repoDir, "b.txt"), "ok\n");
+execFileSync("git", ["add", "-A"], { cwd: repoDir });
+execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "Add b"], { cwd: repoDir });
+idle = false;
+process.env.STUB_OUT = "LGTM";
+await handlers.get("agent_end")(assistantDone("committed b"), ctx);
+assert.equal(sentUser.length, 5);
+assert.equal(sentMsg.length, 1);
+assert.match(sentMsg[0].msg.content, /LGTM/);
+
+// /review-loop-stop cancels an active loop.
+idle = true;
+await commands.get("review-loop").handler("reviewer=self third task", ctx);
+assert.equal(sentUser.length, 6);
+await commands.get("review-loop-stop").handler("", ctx);
+idle = false;
+await handlers.get("agent_end")(assistantDone("stopped"), ctx);
+assert.equal(sentUser.length, 6);
+
+await handlers.get("session_shutdown")({}, ctx);
+NODE
+fi
 
 echo "OK"

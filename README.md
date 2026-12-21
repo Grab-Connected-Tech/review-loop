@@ -178,7 +178,7 @@ Put options before the task, in any order:
 
 ### pi as worker and reviewer
 
-pi can do both sides. Run `pi` (pick the worker model with `pi --model ...` or Ctrl+P), then:
+pi can do both sides. For pi as a worker, the installer sets up a native extension (`~/.pi/agent/extensions/review-loop.ts`) that runs `ai-review start` before coding, automatically runs `ai-review` once the worker commits, shows live reviewer activity in the footer, and feeds findings back until `LGTM` — so the loop triggers reliably with any model (use `/review-loop-stop` to cancel mid-loop). Run `pi` (pick the worker model with `pi --model ...` or Ctrl+P), then:
 
 ```
 /review-loop reviewer=pi model=openai/gpt-5.1 add retry to the webhook handler
@@ -186,7 +186,7 @@ pi can do both sides. Run `pi` (pick the worker model with `pi --model ...` or C
 
 The reviewer runs as a separate, session-less `pi -p` with read-only tools (`read`, `grep`, `find`, `ls`), so it can't edit the code. Pick a reviewer model from a different vendor than the worker's to get a real second opinion. To make pi the default reviewer, pick it in `./install.sh`.
 
-Reviews have no time limit. The worker runs each review in the background and, about every 2 minutes, tells you in one line what the reviewer is doing, read from `.git/ai-review.log`. If a review fails or is stopped, the loop ends and reports that round as unreviewed rather than continuing without a review.
+Reviews have no time limit. Prompt-based workers run each review in the background and, about every 2 minutes, tell you in one line what the reviewer is doing, read from `.git/ai-review.log` (the pi extension polls `.git/ai-review.log` directly into the footer). If a review fails or is stopped, the loop ends and reports that round as unreviewed rather than continuing without a review.
 
 ## 🏗️ How it works
 
@@ -207,7 +207,8 @@ flowchart TD
 | File | Installed to | Role |
 |---|---|---|
 | [`bin/ai-review`](bin/ai-review) | `~/.local/bin/ai-review` | Reviewer gateway: collects the committed changes, builds the prompt, enforces the round cap and calls the reviewer CLI. **The only file that knows about specific providers.** |
-| [`commands/claude/review-loop.md`](commands/claude/review-loop.md) | `~/.claude/commands/`, `~/.pi/agent/prompts/`, `~/.config/opencode/commands/` | `/review-loop` for Claude Code, pi or opencode as worker |
+| [`commands/claude/review-loop.md`](commands/claude/review-loop.md) | `~/.claude/commands/`, `~/.config/opencode/commands/` | `/review-loop` for Claude Code or opencode as worker |
+| [`commands/pi/review-loop.ts`](commands/pi/review-loop.ts) | `~/.pi/agent/extensions/` | Native pi extension driving `/review-loop` (and `/review-loop-stop`) deterministically via `agent_end` |
 | [`commands/skills/review-loop/`](commands/skills/review-loop/SKILL.md) | `~/.gemini/config/skills/`, `~/.agents/skills/` | The same loop as a skill, for Antigravity or Codex as worker |
 | [`commands/gemini/review-loop.toml`](commands/gemini/review-loop.toml) | `~/.gemini/commands/` | Same loop for Gemini CLI as worker. *Inactive*: Gemini CLI no longer accepts AI Pro/Ultra logins (see [History](#-history)). |
 | [`install.sh`](install.sh) | | Interactive setup: links the chosen workers and writes `~/.config/review-loop/config` |

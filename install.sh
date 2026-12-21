@@ -15,7 +15,9 @@ if [ ! -f "$here/bin/ai-review" ]; then
   exec "$dir/install.sh" "$@"
 fi
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/review-loop/config"
-pi_prompts="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}/prompts"
+pi_dir="${PI_CODING_AGENT_DIR:-$HOME/.pi/agent}"
+pi_ext="$pi_dir/extensions/review-loop.ts"
+pi_legacy_prompt="$pi_dir/prompts/review-loop.md"
 
 # One row per CLI. The first five can also review; Gemini CLI is worker-only (and inactive, see README).
 ids=(claude agy codex opencode pi gemini)
@@ -23,9 +25,9 @@ names=("Claude Code" "Antigravity" "Codex" "opencode" "pi" "Gemini CLI")
 hints=("curl -fsSL https://claude.ai/install.sh | bash" "https://antigravity.google" "npm i -g @openai/codex"
        "curl -fsSL https://opencode.ai/install | bash" "https://pi.dev" "inactive: no AI Pro/Ultra sign-in")
 srcs=(commands/claude/review-loop.md commands/skills/review-loop commands/skills/review-loop
-      commands/claude/review-loop.md commands/claude/review-loop.md commands/gemini/review-loop.toml)
+      commands/claude/review-loop.md commands/pi/review-loop.ts commands/gemini/review-loop.toml)
 dests=(~/.claude/commands/review-loop.md ~/.gemini/config/skills/review-loop ~/.agents/skills/review-loop
-       ~/.config/opencode/commands/review-loop.md "$pi_prompts/review-loop.md" ~/.gemini/commands/review-loop.toml)
+       ~/.config/opencode/commands/review-loop.md "$pi_ext" ~/.gemini/commands/review-loop.toml)
 starts=("/review-loop" "/review-loop" "\$review-loop" "/review-loop" "/review-loop" "/review-loop")
 
 tty=false; [ -t 0 ] && [ -t 1 ] && [ "${1:-}" != --yes ] && tty=true
@@ -71,7 +73,7 @@ menu() {
 }
 
 if [ "${1:-}" = --uninstall ]; then
-  for d in ~/.local/bin/ai-review "${dests[@]}"; do
+  for d in ~/.local/bin/ai-review "${dests[@]}" "$pi_legacy_prompt"; do
     if ours "$d"; then rm "$d"; ok "removed $(short "$d")"; fi
   done
   if [ -f "$cfg" ]; then rm "$cfg"; ok "removed $(short "$cfg")"; fi
@@ -176,6 +178,11 @@ for i in "${!ids[@]}"; do
     $keep || { rm "${dests[i]}"; ok "${names[i]} removed"; }
   fi
 done
+# Remove the legacy pi prompt symlink so it doesn't collide with the /review-loop extension command.
+if ours "$pi_legacy_prompt"; then
+  rm "$pi_legacy_prompt"
+  ok "removed old $(short "$pi_legacy_prompt")"
+fi
 mkdir -p "$(dirname "$cfg")"
 cat > "$cfg" <<EOF
 # Written by review-loop's install.sh. Environment variables override these.
