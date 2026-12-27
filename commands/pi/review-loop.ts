@@ -65,45 +65,60 @@ function emptyState(): LoopState {
 
 function parseCommandArgs(raw: string): ParsedArgs {
   let rest = raw.trim();
-  let reviewer = "default";
+  const reviewers: string[] = [];
   let model: string | undefined;
   let rounds: string | undefined;
+  const currentReviewer = () => (reviewers.length > 0 ? reviewers.join(",") : "default");
 
   while (rest.length > 0) {
     const match = rest.match(/^(rounds|reviewer|model)=(\S*)(?:\s+([\s\S]*))?$/);
     if (!match) break;
     const [, key, value, tail] = match;
     if (!value) {
-      return { reviewer, task: "", error: `Option ${key}= cannot be empty.` };
+      return { reviewer: currentReviewer(), task: "", error: `Option ${key}= cannot be empty.` };
     }
     if (key === "rounds") {
       if (!/^[1-9][0-9]*$/.test(value)) {
-        return { reviewer, task: "", error: `rounds must be a positive integer, got: ${value}` };
+        return {
+          reviewer: currentReviewer(),
+          task: "",
+          error: `rounds must be a positive integer, got: ${value}`,
+        };
       }
       rounds = value;
     } else if (key === "reviewer") {
-      const resolved = value === "self" ? "pi" : value;
-      if (!ALLOWED_REVIEWERS.has(resolved)) {
-        return {
-          reviewer,
-          task: "",
-          error: `Unknown reviewer: ${value} (use default, self, agy, claude, pi, codex, or opencode).`,
-        };
+      for (const part of value.split(",")) {
+        if (!part) {
+          return {
+            reviewer: currentReviewer(),
+            task: "",
+            error: "Option reviewer= has an empty reviewer name.",
+          };
+        }
+        const resolved = part === "self" ? "pi" : part;
+        if (!ALLOWED_REVIEWERS.has(resolved)) {
+          return {
+            reviewer: currentReviewer(),
+            task: "",
+            error: `Unknown reviewer: ${part} (use default, self, agy, claude, pi, codex, or opencode, separated by commas for several reviewers).`,
+          };
+        }
+        if (!reviewers.includes(resolved)) reviewers.push(resolved);
       }
-      reviewer = resolved;
     } else if (key === "model") {
       model = value;
     }
     rest = (tail ?? "").trimStart();
   }
 
+  const reviewer = currentReviewer();
   if (!rest) {
     return {
       reviewer,
       model,
       rounds,
       task: "",
-      error: "Missing task. Usage: /review-loop [reviewer=NAME] [model=NAME] [rounds=N] <task>",
+      error: "Missing task. Usage: /review-loop [reviewer=NAME[,NAME...]] [model=NAME] [rounds=N] <task>",
     };
   }
 

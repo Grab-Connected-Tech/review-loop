@@ -3,11 +3,11 @@ description: Implement a task, then loop with another AI reviewer until LGTM
 ---
 Task: $ARGUMENTS
 
-The task may start with options, in any order: `rounds=N`, `reviewer=NAME`, `model=NAME`. Strip them from the task.
+The task may start with options, in any order: `rounds=N`, `reviewer=NAME` (or a comma-separated list), `model=NAME`. Strip them from the task.
 - `rounds=N`: put `AI_REVIEW_MAX_ROUNDS=N ` right before `nohup` in the command below.
-- `model=NAME`: put `AI_REVIEW_MODEL=NAME ` right before `nohup` in the command below (the reviewer's model).
-- `reviewer=NAME`: use NAME as the first ai-review argument instead of `default`.
-  `reviewer=self` means the CLI you are running in: use `claude`, `agy`, `codex`, `opencode` or `pi` as NAME.
+- `model=NAME`: put `AI_REVIEW_MODEL=NAME ` right before `nohup` in the command below (the model for every reviewer; leave it out to use each CLI's default).
+- `reviewer=NAME[,NAME...]`: use NAME (or the comma-separated list, no spaces) as the first ai-review argument instead of `default`. Repeated `reviewer=` options combine into one comma-separated list.
+  `reviewer=self` means the CLI you are running in: use `claude`, `agy`, `codex`, `opencode` or `pi` as NAME (also inside a list, e.g. `reviewer=self,claude`).
 
 Before changing anything, run: ai-review start
 If it reports uncommitted changes, stop and tell the user to commit or stash them first.
@@ -20,7 +20,7 @@ Then run a review loop. Before round 1, tell the user once that they can watch t
    Then, about every 2 minutes (sleep 120, or your tool's own way to wait), until ai-review.out ends with `[ai-review finished]` (if it doesn't and `kill -0 "$(cat "$(git rev-parse --git-dir)/ai-review.pid")"` fails, ai-review died: end the loop and report the round as unreviewed): read the last 15 lines of ai-review.log and tell the user in one short line what the reviewer is doing right now (e.g. "Reviewer is reading ActivityViews.swift around the close button"). Don't stop or restart the reviewer while it runs.
    When it has finished, the review is in ai-review.out. (Both files are in the git dir, normally .git/.)
 2. If the reply is LGTM, or starts with STOP, end the loop. If it says the reviewer returned no review, end the loop and report that round as unreviewed.
-3. Judge each finding. Fix the ones you agree with and commit the fixes, with messages as above. Reject the rest with a one-line reason. If you rejected every finding, end the loop.
+3. Judge each finding (when several reviewers ran, they are grouped under `Reviewer NAME:`). Fix the ones you agree with and commit the fixes, with messages as above. Reject the rest with a one-line reason. If you rejected every finding, end the loop.
 4. Repeat.
 
 Finish with a table: finding | fixed / rejected / unresolved | reason.

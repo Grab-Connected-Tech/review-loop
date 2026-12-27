@@ -1,7 +1,8 @@
 #!/bin/bash
 # usage: ai-review start                      before changing anything: records where the task begins
-#        ai-review <default|agy|claude|pi|codex|opencode> "<original task>" ["notes from previous rounds"]
-# env:   AI_REVIEWER (what `default` means, default agy), AI_REVIEW_MODEL (reviewer's --model, default: its own default),
+#        ai-review <default|agy|claude|pi|codex|opencode>[,NAME...] "<original task>" ["notes from previous rounds"]
+# env:   AI_REVIEWER (what `default` means, default agy; may also be a comma-separated list),
+#        AI_REVIEW_MODEL (every reviewer's --model, default: each CLI's own default),
 #        AI_REVIEW_MAX_ROUNDS (default 5)
 #        Defaults for these come from ~/.config/review-loop/config (written by install.sh); the environment wins.
 # Watch a review live: tail -f .git/ai-review.log
@@ -12,7 +13,6 @@ trap 'echo "[ai-review finished]"' EXIT
 cfg="${XDG_CONFIG_HOME:-$HOME/.config}/review-loop/config"
 [ -f "$cfg" ] && . "$cfg"
 reviewer="${1:-default}"
-[ "$reviewer" = default ] && reviewer="${AI_REVIEWER:-agy}"
 task="${2:-}"
 notes="${3:-}"
 max="${AI_REVIEW_MAX_ROUNDS:-5}"
@@ -39,10 +39,43 @@ fi
 
 [ -n "$task" ] || { echo "missing task: ai-review <reviewer> \"<original task>\" [notes]" >&2; exit 1; }
 [[ "$max" =~ ^[1-9][0-9]*$ ]] || { echo "AI_REVIEW_MAX_ROUNDS must be a positive integer, got: $max" >&2; exit 1; }
-case "$reviewer" in
-  agy|claude|pi|codex|opencode) ;;
-  *) echo "unknown reviewer: $reviewer" >&2; exit 1 ;;
-esac
+
+# A reviewer argument can be a comma-separated list. Each name is validated and deduplicated,
+# so `reviewer=agy,claude` runs both on every round. `default` (also inside a list) expands to
+# AI_REVIEWER, which may itself list several CLIs.
+reviewers=()
+add_reviewer() {
+  local name="$1" existing
+  case "$name" in
+    agy|claude|pi|codex|opencode) ;;
+    *) echo "unknown reviewer: $name" >&2; exit 1 ;;
+  esac
+  for existing in ${reviewers[@]+"${reviewers[@]}"}; do
+    [ "$existing" = "$name" ] && return 0
+  done
+  reviewers+=("$name")
+}
+add_reviewer_list() {
+  local list="$1," depth="$2" entry
+  while [ -n "$list" ]; do
+    entry="${list%%,*}"
+    list="${list#*,}"
+    if [ -z "$entry" ]; then
+      echo "unknown reviewer: (empty name in list '$1')" >&2; exit 1
+    fi
+    if [ "$entry" = default ]; then
+      if [ "$depth" -gt 0 ]; then
+        add_reviewer_list "${AI_REVIEWER:-agy}" $((depth - 1))
+      else
+        echo "unknown reviewer: default" >&2; exit 1
+      fi
+    else
+      add_reviewer "$entry"
+    fi
+  done
+}
+add_reviewer_list "$reviewer" 1
+reviewer=$(IFS=,; echo "${reviewers[*]}")
 
 base=$(head -1 "$state" 2>/dev/null || true)
 if [ -z "$base" ] || ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
@@ -117,7 +150,8 @@ printf '\n===== round %s/%s · %s%s · %s =====\n' "$round" "$max" "$reviewer" "
 # `|| return`: set -e is off inside an `if`, so a failed reviewer must fail the function itself.
 # `fromjson?` skips non-JSON lines (update notices, warnings) instead of breaking the pipe.
 run_reviewer() {
-  case "$reviewer" in
+  local name="$1"
+  case "$name" in
     agy)
       agy ${model[@]+"${model[@]}"} --output-format stream-json -p "$prompt" 2>>"$log" | tee "$events" |
         jq --unbuffered -Rrj 'fromjson? | .step_update // empty
@@ -154,13 +188,52 @@ run_reviewer() {
   esac
 }
 
+is_lgtm() {
+  local value
+  value=$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    -e 's/^[*_`]*//' -e 's/[*_`]*$//' -e 's/[.!]*$//' -e 's/[[:space:]]*$//')
+  [ "$(printf '%s' "$value" | tr '[:lower:]' '[:upper:]')" = LGTM ]
+}
+
 echo "[review round $round/$max]"
-if ! out=$(run_reviewer) || [ -z "$(echo "$out" | tr -d '[:space:]')" ]; then
-  echo "Reviewer returned no review (it failed or was stopped). Log: $log"
-  echo "End the loop and report this round as unreviewed."
-  exit 0
+# Reviewers run one after another on the same round. That keeps the single live log readable
+# (each reviewer gets a heading and the events file is reused), so watchers can keep tailing it.
+reviewer_count=${#reviewers[@]}
+results=()
+for name in "${reviewers[@]}"; do
+  if (( reviewer_count > 1 )); then
+    printf '\n----- reviewer %s -----\n' "$name" >> "$log"
+  fi
+  if ! out=$(run_reviewer "$name") || [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
+    if (( reviewer_count > 1 )); then
+      echo "Reviewer returned no review: $name (it failed or was stopped). Log: $log"
+    else
+      echo "Reviewer returned no review (it failed or was stopped). Log: $log"
+    fi
+    echo "End the loop and report this round as unreviewed."
+    exit 0
+  fi
+  results+=("$out")
+done
+
+if (( reviewer_count > 1 )); then
+  all_lgtm=true
+  for out in "${results[@]}"; do
+    is_lgtm "$out" || all_lgtm=false
+  done
+  if $all_lgtm; then
+    echo "LGTM"
+  else
+    first=true
+    for i in "${!reviewers[@]}"; do
+      [ "$first" = true ] || echo
+      first=false
+      printf 'Reviewer %s:\n%s\n' "${reviewers[$i]}" "${results[$i]}"
+    done
+  fi
+else
+  echo "${results[0]}"
 fi
 # Recorded only now, so a failed review doesn't use up a round or block a retry.
 echo "$head" >> "$state"
-echo "$out"
 exit 0

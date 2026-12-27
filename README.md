@@ -117,7 +117,7 @@ curl -fsSL https://raw.githubusercontent.com/Grab-Connected-Tech/review-loop/mai
 
 This clones the repo to `~/.local/share/review-loop` (set `REVIEW_LOOP_DIR` to change it) and runs its installer. Running it again pulls the latest version. To work on review-loop itself, clone it anywhere and run `./install.sh` from there.
 
-The installer finds the AI CLIs on your machine, lets you pick which ones get `/review-loop` and which one reviews by default, and sets the round limit. It *symlinks* files into `~/.local/bin` and each CLI's command or skill folder (see [Components](#components)), so any edit in this repo takes effect immediately, and offers to add `~/.local/bin` to your `PATH`. Run it again any time to change your choices.
+The installer finds the AI CLIs on your machine, lets you pick which ones get `/review-loop`, which one or more review by default, and sets the round limit. It *symlinks* files into `~/.local/bin` and each CLI's command or skill folder (see [Components](#components)), so any edit in this repo takes effect immediately, and offers to add `~/.local/bin` to your `PATH`. Run it again any time to change your choices.
 
 - `./install.sh --yes`: no questions. Sets up every installed CLI and keeps your current defaults.
 - `./install.sh --uninstall`: removes everything it added.
@@ -160,15 +160,18 @@ Put options before the task, in any order:
 /review-loop rounds=3 fix the date parsing bug
 /review-loop reviewer=claude fix the date parsing bug
 /review-loop reviewer=self fix the date parsing bug
+/review-loop reviewer=agy,claude fix the date parsing bug
 /review-loop reviewer=claude rounds=8 refactor the invoice exporter
 /review-loop reviewer=pi model=openai/gpt-5.1 fix the date parsing bug
 ```
 
 | Option | Default | What it does |
 |---|---|---|
-| `reviewer=NAME` | picked at install (`agy`) | Which CLI reviews: `agy`, `claude`, `pi`, `codex` or `opencode`, or `self` for the CLI doing the task |
-| `model=NAME` | the CLI's own default | Reviewer model, passed as `--model` (e.g. `sonnet`, `openai/gpt-5.1`, `sonnet:high` for pi) |
+| `reviewer=NAME[,NAME...]` | picked at install (`agy`) | Which CLI(s) review: `agy`, `claude`, `pi`, `codex` or `opencode`, or `self` for the CLI doing the task. Comma-separate several (`agy,claude`) and every one reviews each round; a round is clean only when all say `LGTM` |
+| `model=NAME` | the CLI's own default | Reviewer model, passed as `--model` to every selected reviewer (e.g. `sonnet`, `openai/gpt-5.1`, `sonnet:high` for pi). Leave it out so each CLI uses its own default |
 | `rounds=N` | picked at install (`5`) | Maximum review rounds before the loop stops |
+
+**Several reviewers** can also be set by repeating the option (`reviewer=agy reviewer=claude`), and the machine default can list them (`AI_REVIEWER=agy,claude`). Each reviewer gets its own section in `.git/ai-review.log` and its findings are grouped under `Reviewer NAME:`; if any reviewer fails, the round is reported as unreviewed and not used up.
 
 **Machine defaults** live in `~/.config/review-loop/config`, written by the installer. **Per-project defaults** go in environment variables, for example in Claude Code settings (`.claude/settings.local.json`); they override the config file. Per-task options override both.
 
@@ -206,7 +209,7 @@ flowchart TD
 
 | File | Installed to | Role |
 |---|---|---|
-| [`bin/ai-review`](bin/ai-review) | `~/.local/bin/ai-review` | Reviewer gateway: collects the committed changes, builds the prompt, enforces the round cap and calls the reviewer CLI. **The only file that knows about specific providers.** |
+| [`bin/ai-review`](bin/ai-review) | `~/.local/bin/ai-review` | Reviewer gateway: collects the committed changes, builds the prompt, enforces the round cap and calls the reviewer CLI(s). **The only file that knows about specific providers.** |
 | [`commands/claude/review-loop.md`](commands/claude/review-loop.md) | `~/.claude/commands/`, `~/.config/opencode/commands/` | `/review-loop` for Claude Code or opencode as worker |
 | [`commands/pi/review-loop.ts`](commands/pi/review-loop.ts) | `~/.pi/agent/extensions/` | Native pi extension driving `/review-loop` (and `/review-loop-stop`) deterministically via `agent_end` |
 | [`commands/skills/review-loop/`](commands/skills/review-loop/SKILL.md) | `~/.gemini/config/skills/`, `~/.agents/skills/` | The same loop as a skill, for Antigravity or Codex as worker |
@@ -255,11 +258,12 @@ To change what reviewers focus on (security, performance, house style), edit thi
 - **The cap is enforced by the script, not the model.** `ai-review start` writes the base commit to `.git/ai-review-state`, and each round appends the commit it reviewed. The round number comes from that file, not a timer, so a long fix between rounds never resets it. Only the next `ai-review start` does. It lives inside `.git`, so it's never committed.
 - **No time limit; progress updates instead.** A big review can legitimately take a long time, so it's never cut off. The worker starts `ai-review` in the background with its output in `.git/ai-review.out`, checks `.git/ai-review.log` about every 2 minutes and tells you what the reviewer is doing. `ai-review` always ends its output with `[ai-review finished]`, so the worker knows when the review is complete. An empty or failed review is reported as such, never passed off as a clean one.
 - **Live progress without noise.** `agy` streams events (`--output-format stream-json`). `ai-review` turns them into readable lines in `.git/ai-review.log` and hands the worker only the final review. `pi`, `codex` and `opencode` stream the same way (`--mode json`, `--json`, `--format json`). Reviewers are read-only: `claude` and `pi` get only read tools, `codex exec` runs in its read-only sandbox and `opencode` uses its `plan` agent. `agy` has no read-only mode that still answers in print mode (`--mode plan` stops at a plan), so it relies on the prompt. Reviewer errors also go to the log, and a review that fails doesn't use up a round. With `claude` as the reviewer, the log fills in at the end of the round instead of live.
+- **Multiple reviewers, one verdict.** `reviewer=agy,claude` (or repeated `reviewer=` options) runs each reviewer on the same diff and delta within a round. They run one after another, so progress lines never interleave and `.git/ai-review.log` stays readable with a heading per reviewer; watchers still tail that single file. Each reviewer's findings are grouped under `Reviewer NAME:` in the combined reply, and the round is only clean when every reviewer says `LGTM`. If any reviewer fails or returns nothing, the whole round is reported unreviewed and not written to the round state, so it can be retried.
 - **Always runs from the repo root.** Wherever the worker calls it from, `ai-review` switches to the git root first, so the reviewer sees the whole project and no new file is missed.
 
 ## 🔌 Adding another AI
 
-1. **As a reviewer:** add a branch to the `case` in `run_reviewer` in [`bin/ai-review`](bin/ai-review) that runs the CLI headless and read-only and prints only its final reply (`claude)` is the one-line example), and add the name to the list of allowed reviewers. Then use `/review-loop reviewer=NAME ...`.
+1. **As a reviewer:** add a branch to the `case` in `run_reviewer` in [`bin/ai-review`](bin/ai-review) that runs the CLI headless and read-only and prints only its final reply (`claude)` is the one-line example), and add the name to the list of allowed reviewers. Then use `/review-loop reviewer=NAME ...` (or include it in a comma-separated list).
 2. **As a worker (optional):** add a row to the arrays at the top of `install.sh`, pointing at `commands/claude/review-loop.md` (a `$ARGUMENTS` command) or `commands/skills/review-loop` (a skill).
 
 ## 🧪 Testing
@@ -268,12 +272,12 @@ To change what reviewers focus on (security, performance, house style), edit thi
 ./test/check.sh
 ```
 
-This runs `ai-review` against a throwaway repo with a stand-in reviewer. It covers refusing a dirty start and uncommitted work, the full and since-last-review diffs, passing the task and notes, rejecting bad input, the round cap, the reset on `ai-review start`, failed reviews (not passed off as reviews, and retryable), amended commits, read-only reviewer flags, and the installed defaults.
+This runs `ai-review` against a throwaway repo with a stand-in reviewer. It covers refusing a dirty start and uncommitted work, the full and since-last-review diffs, passing the task and notes, rejecting bad input, the round cap, the reset on `ai-review start`, failed reviews (not passed off as reviews, and retryable), amended commits, read-only reviewer flags, multiple reviewers in one round (grouped findings, all-LGTM, deduplication, failure handling), and the installed defaults.
 
 ## ⚠️ Known limits
 
 - A very large diff (tens of thousands of lines) may exceed what the reviewer model can hold in context at once, so its review of that task gets shallower. Split huge tasks.
-- Every round uses quota from the worker's and the reviewer's subscriptions.
+- Every round uses quota from the worker's and each reviewer's subscriptions.
 
 ## 📜 History
 

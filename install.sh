@@ -120,22 +120,47 @@ if $tty; then
   done
   cur=0; menu 1 "${items[@]}"
 fi
+worker_sel=("${sel[@]}")
 
-# Default reviewer: installed reviewer CLIs (all five if none is installed).
+# Default reviewers: installed reviewer CLIs (all five if none is installed). One or several.
 revs=()
 for i in 0 1 2 3 4; do if [ "${found[i]}" = 1 ]; then revs+=("$i"); fi; done
 [ ${#revs[@]} -gt 0 ] || { warn "No reviewer CLI found. Install one before your first review."; revs=(0 1 2 3 4); }
 current=$( [ -f "$cfg" ] && . "$cfg"; echo "${AI_REVIEWER:-}")
-cur=0
-for j in "${!revs[@]}"; do if [ "${ids[${revs[j]}]}" = agy ]; then cur=$j; fi; done
-for j in "${!revs[@]}"; do if [ "${ids[${revs[j]}]}" = "$current" ]; then cur=$j; fi; done
+rsel=()
+for j in "${!revs[@]}"; do rsel[j]=0; done
+if [ -n "$current" ]; then
+  IFS=',' read -r -a cur_names <<< "$current"
+  for name in "${cur_names[@]}"; do
+    for j in "${!revs[@]}"; do
+      if [ "${ids[${revs[j]}]}" = "$name" ]; then rsel[j]=1; fi
+    done
+  done
+fi
+default_j=0
+for j in "${!revs[@]}"; do if [ "${ids[${revs[j]}]}" = agy ]; then default_j=$j; fi; done
+any=false
+for j in "${!revs[@]}"; do [ "${rsel[j]}" = 1 ] && any=true; done
+if ! $any; then rsel[default_j]=1; fi
 if $tty; then
-  step "Default reviewer"
+  step "Default reviewers"
   items=()
   for i in "${revs[@]}"; do items+=("$(printf '%-12s %s%s%s' "${names[i]}" "$D" "${ids[i]}" "$N")"); done
-  menu 0 "${items[@]}"
+  sel=()
+  for j in "${!revs[@]}"; do sel[j]=${rsel[j]}; done
+  cur=0; menu 1 "${items[@]}"
+  any=false
+  for j in "${!revs[@]}"; do rsel[j]=${sel[j]:-0}; [ "${rsel[j]}" = 1 ] && any=true; done
+  if ! $any; then
+    warn "No reviewer selected; using ${ids[${revs[default_j]}]}."
+    rsel[default_j]=1
+  fi
+  sel=("${worker_sel[@]}")
 fi
-reviewer="${ids[${revs[cur]}]}"
+reviewer=""
+for j in "${!revs[@]}"; do
+  if [ "${rsel[j]}" = 1 ]; then reviewer="${reviewer:+$reviewer,}${ids[${revs[j]}]}"; fi
+done
 
 rounds=$( [ -f "$cfg" ] && . "$cfg"; echo "${AI_REVIEW_MAX_ROUNDS:-5}")
 if $tty; then
@@ -154,10 +179,10 @@ for i in "${!ids[@]}"; do
   if [ "${sel[i]}" = 1 ]; then any=true; printf '  %s●%s %-12s %s%s%s\n' "$G" "$N" "${names[i]}" "$D" "$(short "${dests[i]}")" "$N"; fi
 done
 $any || warn "No worker selected. Only ai-review will be installed."
-printf '  Reviewer %s%s%s · up to %s%s%s rounds\n' "$B" "$reviewer" "$N" "$B" "$rounds" "$N"
+printf '  Reviewer(s) %s%s%s · up to %s%s%s rounds\n' "$B" "$reviewer" "$N" "$B" "$rounds" "$N"
 for i in "${!ids[@]}"; do
   if [ "${sel[i]}" = 1 ] && [ "${ids[i]}" = "$reviewer" ] && [ ${#revs[@]} -gt 1 ]; then
-    warn "${names[i]} reviews its own work by default. Add reviewer=NAME for a second model."
+    warn "${names[i]} reviews its own work by default. Add reviewer=NAME or reviewer=NAME,NAME2 for more models."
   fi
 done
 ask "Install?" || { echo "  Nothing changed."; exit 0; }

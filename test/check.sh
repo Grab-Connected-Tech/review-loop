@@ -18,7 +18,7 @@ jq -cn --arg r "$r" '{event:"step_update",step_update:{step_type:"agent_response
 EOF
 cat > "$tmp/stub/claude" <<'EOF5'
 #!/bin/bash
-echo "$*" > "$STUB_ARGS"; echo "${@: -1}"
+echo "$*" > "$STUB_ARGS"; echo "${STUB_OUT-${@: -1}}"
 EOF5
 # Stub speaks pi's --mode json and records its args, to check read-only tools and --model.
 cat > "$tmp/stub/pi" <<'EOF2'
@@ -133,6 +133,34 @@ for r in codex opencode; do
   grep -q "→ " .git/ai-review.log || fail "$r tool calls not logged"
 done
 
+# Several reviewers in one round: each runs on the same change, findings are grouped,
+# all must say LGTM, and the round is recorded only once all reviewers succeed.
+"$script" start >/dev/null; c --allow-empty -m "multi case"
+out=$("$script" agy,claude "multi task" "multi notes")
+grep -q "^Reviewer agy:$" <<<"$out" || fail "multi review lacks agy heading"
+grep -q "^Reviewer claude:$" <<<"$out" || fail "multi review lacks claude heading"
+grep -q "multi task" <<<"$out" && grep -q "multi notes" <<<"$out" || fail "multi task/notes not passed"
+grep -q "· agy,claude ·" .git/ai-review.log || fail "multi reviewers missing from log header"
+grep -q -- "----- reviewer agy -----" .git/ai-review.log || fail "agy log section missing"
+grep -q -- "----- reviewer claude -----" .git/ai-review.log || fail "claude log section missing"
+
+c --allow-empty -m "multi lgtm"
+out=$(STUB_OUT=LGTM "$script" claude,agy t)
+grep -qx "LGTM" <<<"$out" || fail "all-LGTM multi review not collapsed to LGTM"
+grep -q "^Reviewer " <<<"$out" && fail "all-LGTM multi review added reviewer labels"
+grep -q "round 2/5" <<<"$out" || fail "multi round not counted once"
+
+c --allow-empty -m "multi failure"
+out=$(STUB_FAIL=1 "$script" agy,claude t)
+grep -q "Reviewer returned no review: agy" <<<"$out" || fail "failed multi reviewer not named"
+grep -q "round 3/5" <<<"$(STUB_OUT=LGTM "$script" agy,claude t)" || fail "failed multi round consumed a round"
+
+"$script" start >/dev/null; c --allow-empty -m "multi default"
+out=$(AI_REVIEWER=claude "$script" default,agy,claude t)
+grep -q "· claude,agy ·" .git/ai-review.log || fail "default in a list did not expand and deduplicate"
+"$script" agy,bogus t >/dev/null 2>&1 && fail "unknown reviewer in list accepted"
+"$script" agy, t >/dev/null 2>&1 && fail "empty reviewer in list accepted"
+
 # `default` reads the installed config; the environment still wins over it.
 mkdir -p "$tmp/cfg/review-loop"
 printf 'AI_REVIEWER=${AI_REVIEWER:-pi}\nAI_REVIEW_MAX_ROUNDS=${AI_REVIEW_MAX_ROUNDS:-9}\n' > "$tmp/cfg/review-loop/config"
@@ -222,6 +250,8 @@ await commands.get("review-loop").handler("rounds=0 fix bug", ctx);
 assert.equal(sentUser.length, 0);
 await commands.get("review-loop").handler("reviewer=bogus fix bug", ctx);
 assert.equal(sentUser.length, 0);
+await commands.get("review-loop").handler("reviewer=agy, fix bug", ctx);
+assert.equal(sentUser.length, 0);
 await commands.get("review-loop").handler("model= fix bug", ctx);
 assert.equal(sentUser.length, 0);
 
@@ -285,6 +315,21 @@ await commands.get("review-loop-stop").handler("", ctx);
 idle = false;
 await handlers.get("agent_end")(assistantDone("stopped"), ctx);
 assert.equal(sentUser.length, 6);
+
+// Repeated reviewer options combine into a list, and an all-LGTM round ends cleanly.
+idle = true;
+await commands.get("review-loop").handler("reviewer=claude reviewer=self add c", ctx);
+assert.equal(sentUser.length, 7);
+writeFileSync(join(repoDir, "c.txt"), "ok\n");
+execFileSync("git", ["add", "-A"], { cwd: repoDir });
+execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "-m", "Add c"], { cwd: repoDir });
+idle = false;
+process.env.STUB_OUT = "LGTM";
+await handlers.get("agent_end")(assistantDone("committed c"), ctx);
+assert.equal(sentUser.length, 7);
+assert.equal(sentMsg.length, 2);
+assert.match(sentMsg[1].msg.content, /LGTM/);
+assert.match(readFileSync(join(repoDir, ".git/ai-review.log"), "utf8"), /· claude,pi ·/);
 
 await handlers.get("session_shutdown")({}, ctx);
 NODE
