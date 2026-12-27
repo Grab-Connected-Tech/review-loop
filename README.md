@@ -185,13 +185,16 @@ List them with commas (no spaces), or repeat `reviewer=`:
 /review-loop reviewer=self,codex rounds=3 fix the invoice totals
 ```
 
-To specify models, append `:MODEL` to a reviewer. The first colon separates the name from the model, so model names that contain colons still work (`pi:sonnet:high`). A reviewer without `:MODEL` uses `model=NAME` if given, otherwise its CLI's default:
+To specify models, append `:MODEL` to a reviewer. The first colon separates the name from the model, so model names that contain colons still work (`pi:sonnet:high`). For pi, use `provider/model` as configured in pi, including any custom provider, with an optional thinking level after another colon (`pi:openai/gpt-5.1:high` or `pi:<provider>/<model>`). A reviewer without `:MODEL` uses `model=NAME` if given, otherwise its CLI's default:
 
 ```
 /review-loop reviewer=pi:openai/gpt-5.1,claude:opus fix the date parsing bug
+/review-loop reviewer=pi:<provider>/<model>,claude fix the date parsing bug
 /review-loop reviewer=pi:openai/gpt-5.1,claude fix the date parsing bug
 /review-loop reviewer=pi,claude model=sonnet fix the date parsing bug
 ```
+
+Each reviewer CLI appears at most once per round, so you can't run two different models of the same CLI (such as two pi providers) side by side; pair one pi model with another CLI for a second reviewer.
 
 To make several reviewers the default for every task, pick them in `./install.sh` or set the environment variable/config (models can be included too):
 
