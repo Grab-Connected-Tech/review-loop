@@ -189,6 +189,7 @@ To specify models, append `:MODEL` to a reviewer. The first colon separates the 
 
 ```
 /review-loop reviewer=pi:openai/gpt-5.1,claude:opus fix the date parsing bug
+/review-loop reviewer=pi:opencode-go/deepseek-v4.1-flash-fast,claude:sonnet fix the date parsing bug
 /review-loop reviewer=pi:<provider>/<model>,claude fix the date parsing bug
 /review-loop reviewer=pi:openai/gpt-5.1,claude fix the date parsing bug
 /review-loop reviewer=pi,claude model=sonnet fix the date parsing bug
