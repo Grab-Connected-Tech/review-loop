@@ -266,6 +266,14 @@ function trimNote(text: string, maxChars = MAX_AUTHOR_NOTE_CHARS): string {
   return `${trimmed.slice(0, maxChars)}... [truncated]`;
 }
 
+// Combined multi-reviewer findings are grouped by "Reviewer NAME:" sections. Cap each section
+// separately so one long review can't push later reviewers' findings out of the next round's notes.
+function trimFindings(text: string): string {
+  const sections = text.split(/\n{2,}(?=Reviewer [^\n:]+:\n)/);
+  if (sections.length <= 1) return trimNote(text, MAX_FINDINGS_NOTE_CHARS);
+  return sections.map((section) => trimNote(section, MAX_FINDINGS_NOTE_CHARS)).join("\n\n");
+}
+
 export default function (pi: ExtensionAPI) {
   let state: LoopState = emptyState();
   let runningReview = false;
@@ -470,7 +478,7 @@ export default function (pi: ExtensionAPI) {
     if (state.phase === "fixing" && state.lastFindings) {
       const entry = [
         `Round ${state.round} findings:`,
-        trimNote(state.lastFindings, MAX_FINDINGS_NOTE_CHARS),
+        trimFindings(state.lastFindings),
         ``,
         `Author's response:`,
         trimNote(lastAssistant.text || "(committed fixes)", MAX_AUTHOR_NOTE_CHARS),
@@ -547,7 +555,7 @@ export default function (pi: ExtensionAPI) {
       return;
     }
 
-    if (body.includes("Reviewer returned no review")) {
+    if (/^Reviewer returned no review\b/.test(body.trimStart())) {
       notify(ctx, `${header ? `${header} ` : ""}Reviewer returned no review. Log: ${logPath}`, "warning");
       state.phase = "summarizing";
       setStatus(ctx, "review-loop: summarizing");

@@ -134,7 +134,7 @@ for r in codex opencode; do
 done
 
 # Several reviewers in one round: each runs on the same change, findings are grouped,
-# all must say LGTM, and the round is recorded only once all reviewers succeed.
+# and all successful reviewers must say LGTM for a clean round.
 "$script" start >/dev/null; c --allow-empty -m "multi case"
 out=$("$script" agy,claude "multi task" "multi notes")
 grep -q "^Reviewer agy:$" <<<"$out" || fail "multi review lacks agy heading"
@@ -145,15 +145,24 @@ grep -q -- "----- reviewer agy -----" .git/ai-review.log || fail "agy log sectio
 grep -q -- "----- reviewer claude -----" .git/ai-review.log || fail "claude log section missing"
 
 c --allow-empty -m "multi lgtm"
-out=$(STUB_OUT=LGTM "$script" claude,agy t)
+out=$(STUB_OUT=$'\nLGTM\n' "$script" claude,agy t)
 grep -qx "LGTM" <<<"$out" || fail "all-LGTM multi review not collapsed to LGTM"
 grep -q "^Reviewer " <<<"$out" && fail "all-LGTM multi review added reviewer labels"
 grep -q "round 2/5" <<<"$out" || fail "multi round not counted once"
 
-c --allow-empty -m "multi failure"
+# One failed reviewer doesn't discard another's findings; that round still counts.
+c --allow-empty -m "multi partial findings"
 out=$(STUB_FAIL=1 "$script" agy,claude t)
-grep -q "Reviewer returned no review: agy" <<<"$out" || fail "failed multi reviewer not named"
-grep -q "round 3/5" <<<"$(STUB_OUT=LGTM "$script" agy,claude t)" || fail "failed multi round consumed a round"
+grep -q "^Reviewer claude:$" <<<"$out" || fail "successful reviewer findings dropped when another failed"
+grep -q "Reviewer agy failed" <<<"$out" || fail "failed multi reviewer not named"
+grep -q "round 3/5" <<<"$out" || fail "partial multi findings not in round 3"
+grep -q "Reviewer returned no review" <<<"$out" && fail "partial findings reported as unreviewed"
+
+# If a reviewer fails and the rest only say LGTM, the round is incomplete and not recorded.
+c --allow-empty -m "multi partial lgtm"
+out=$(STUB_FAIL=1 STUB_OUT=LGTM "$script" agy,claude t)
+grep -q "^Reviewer returned no review: agy" <<<"$out" || fail "partial LGTM with failure not reported unreviewed"
+grep -q "round 4/5" <<<"$(STUB_OUT=LGTM "$script" agy,claude t)" || fail "incomplete multi round consumed a round"
 
 "$script" start >/dev/null; c --allow-empty -m "multi default"
 out=$(AI_REVIEWER=claude "$script" default,agy,claude t)

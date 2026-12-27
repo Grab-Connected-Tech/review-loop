@@ -190,8 +190,8 @@ run_reviewer() {
 
 is_lgtm() {
   local value
-  value=$(printf '%s' "$1" | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
-    -e 's/^[*_`]*//' -e 's/[*_`]*$//' -e 's/[.!]*$//' -e 's/[[:space:]]*$//')
+  value=$(printf '%s' "$1" | tr -d '[:space:]')
+  value=$(printf '%s' "$value" | sed -e 's/^[*_`]*//' -e 's/[*_`]*$//' -e 's/[.!]*$//')
   [ "$(printf '%s' "$value" | tr '[:lower:]' '[:upper:]')" = LGTM ]
 }
 
@@ -200,40 +200,71 @@ echo "[review round $round/$max]"
 # (each reviewer gets a heading and the events file is reused), so watchers can keep tailing it.
 reviewer_count=${#reviewers[@]}
 results=()
+failed=()
 for name in "${reviewers[@]}"; do
   if (( reviewer_count > 1 )); then
     printf '\n----- reviewer %s -----\n' "$name" >> "$log"
   fi
   if ! out=$(run_reviewer "$name") || [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
-    if (( reviewer_count > 1 )); then
-      echo "Reviewer returned no review: $name (it failed or was stopped). Log: $log"
-    else
-      echo "Reviewer returned no review (it failed or was stopped). Log: $log"
-    fi
+    failed+=("$name")
+    results+=("")
+  else
+    results+=("$out")
+  fi
+done
+
+success_count=0
+findings_count=0
+all_success_lgtm=true
+for i in "${!reviewers[@]}"; do
+  out="${results[$i]}"
+  [ -n "$out" ] || continue
+  success_count=$((success_count + 1))
+  if ! is_lgtm "$out"; then
+    all_success_lgtm=false
+    findings_count=$((findings_count + 1))
+  fi
+done
+failed_label=""
+for name in ${failed[@]+"${failed[@]}"}; do
+  failed_label="${failed_label:+$failed_label,}$name"
+done
+
+if [ "$success_count" -eq 0 ]; then
+  if (( reviewer_count > 1 )); then
+    echo "Reviewer returned no review: $failed_label (all failed or were stopped). Log: $log"
+  else
+    echo "Reviewer returned no review (it failed or was stopped). Log: $log"
+  fi
+  echo "End the loop and report this round as unreviewed."
+  exit 0
+fi
+
+if (( reviewer_count > 1 )); then
+  if [ "$all_success_lgtm" = true ] && [ "$success_count" -lt "$reviewer_count" ]; then
+    echo "Reviewer returned no review: $failed_label (failed or stopped); the others said LGTM, so the round is incomplete. Log: $log"
     echo "End the loop and report this round as unreviewed."
     exit 0
   fi
-  results+=("$out")
-done
-
-if (( reviewer_count > 1 )); then
-  all_lgtm=true
-  for out in "${results[@]}"; do
-    is_lgtm "$out" || all_lgtm=false
-  done
-  if $all_lgtm; then
+  if [ "$all_success_lgtm" = true ]; then
     echo "LGTM"
   else
     first=true
     for i in "${!reviewers[@]}"; do
       [ "$first" = true ] || echo
       first=false
-      printf 'Reviewer %s:\n%s\n' "${reviewers[$i]}" "${results[$i]}"
+      out="${results[$i]}"
+      if [ -z "$out" ]; then
+        printf 'Reviewer %s failed (it was stopped or errored).\n' "${reviewers[$i]}"
+      else
+        printf 'Reviewer %s:\n%s\n' "${reviewers[$i]}" "$out"
+      fi
     done
   fi
 else
   echo "${results[0]}"
 fi
-# Recorded only now, so a failed review doesn't use up a round or block a retry.
+# Recorded only now: a fully failed (or LGTM-with-a-failure) round doesn't use up a round,
+# while findings from any successful reviewer are still handed to the worker.
 echo "$head" >> "$state"
 exit 0

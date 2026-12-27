@@ -19,7 +19,7 @@ Then run a review loop. Before round 1, tell the user once that they can watch t
    Keep the task and notes in single quotes, writing any ' inside them as '\'', so the shell doesn't run backticks or $ in them.
    Then, about every 2 minutes (sleep 120, or your tool's own way to wait), until ai-review.out ends with `[ai-review finished]` (if it doesn't and `kill -0 "$(cat "$(git rev-parse --git-dir)/ai-review.pid")"` fails, ai-review died: end the loop and report the round as unreviewed): read the last 15 lines of ai-review.log and tell the user in one short line what the reviewer is doing right now (e.g. "Reviewer is reading ActivityViews.swift around the close button"). Don't stop or restart the reviewer while it runs.
    When it has finished, the review is in ai-review.out. (Both files are in the git dir, normally .git/.)
-2. If the reply is LGTM, or starts with STOP, end the loop. If it says the reviewer returned no review, end the loop and report that round as unreviewed.
+2. If the reply is LGTM, or starts with STOP, end the loop. If the reply starts with `Reviewer returned no review`, end the loop and report that round as unreviewed. If one reviewer failed while another returned findings, judge the findings normally; that round is reviewed.
 3. Judge each finding (when several reviewers ran, they are grouped under `Reviewer NAME:`). Fix the ones you agree with and commit the fixes, with messages as above. Reject the rest with a one-line reason. If you rejected every finding, end the loop.
 4. Repeat.
 
