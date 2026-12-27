@@ -117,7 +117,7 @@ curl -fsSL https://raw.githubusercontent.com/Grab-Connected-Tech/review-loop/mai
 
 This clones the repo to `~/.local/share/review-loop` (set `REVIEW_LOOP_DIR` to change it) and runs its installer. Running it again pulls the latest version. To work on review-loop itself, clone it anywhere and run `./install.sh` from there.
 
-The installer finds the AI CLIs on your machine, lets you pick which ones get `/review-loop`, which one or more review by default, and sets the round limit. It *symlinks* files into `~/.local/bin` and each CLI's command or skill folder (see [Components](#components)), so any edit in this repo takes effect immediately, and offers to add `~/.local/bin` to your `PATH`. Run it again any time to change your choices.
+The installer finds the AI CLIs on your machine, lets you pick which ones get `/review-loop`, which one or more review by default (press **space** to tick several), and sets the round limit. It *symlinks* files into `~/.local/bin` and each CLI's command or skill folder (see [Components](#components)), so any edit in this repo takes effect immediately, and offers to add `~/.local/bin` to your `PATH`. Run it again any time to change your choices.
 
 - `./install.sh --yes`: no questions. Sets up every installed CLI and keeps your current defaults.
 - `./install.sh --uninstall`: removes everything it added.
@@ -171,7 +171,23 @@ Put options before the task, in any order:
 | `model=NAME` | the CLI's own default | Reviewer model, passed as `--model` to every selected reviewer (e.g. `sonnet`, `openai/gpt-5.1`, `sonnet:high` for pi). Leave it out so each CLI uses its own default |
 | `rounds=N` | picked at install (`5`) | Maximum review rounds before the loop stops |
 
-**Several reviewers** can also be set by repeating the option (`reviewer=agy reviewer=claude`), and the machine default can list them (`AI_REVIEWER=agy,claude`). Each reviewer gets its own section in `.git/ai-review.log` and its findings are grouped under `Reviewer NAME:`. Every reviewer runs even if one fails: findings from the ones that succeeded still count as a reviewed round. The round is reported as unreviewed and not used up only when all reviewers fail, or when failures leave no findings because the others said `LGTM`.
+### Using multiple reviewers
+
+List them with commas (no spaces), or repeat `reviewer=`:
+
+```
+/review-loop reviewer=agy,claude add retry to the webhook handler
+/review-loop reviewer=claude reviewer=self add retry to the webhook handler
+/review-loop reviewer=self,codex rounds=3 fix the invoice totals
+```
+
+To make several reviewers the default for every task, pick them in `./install.sh` or set the environment variable/config:
+
+```bash
+AI_REVIEWER=agy,claude
+```
+
+Each reviewer gets its own section in `.git/ai-review.log` and its findings are grouped under `Reviewer NAME:` in the reply. All selected reviewers see the same diff and delta each round, and a round is only clean when every reviewer says `LGTM`. Every reviewer still runs if one fails: findings from the ones that succeeded count as a reviewed round. The round is reported as unreviewed and not used up only when all reviewers fail, or when failures leave no findings because the others said `LGTM`.
 
 **Machine defaults** live in `~/.config/review-loop/config`, written by the installer. **Per-project defaults** go in environment variables, for example in Claude Code settings (`.claude/settings.local.json`); they override the config file. Per-task options override both.
 
