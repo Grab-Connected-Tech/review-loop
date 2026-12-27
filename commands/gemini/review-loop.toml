@@ -2,10 +2,10 @@ description = "Implement a task, then loop with another AI reviewer until LGTM"
 prompt = """
 Task: {{args}}
 
-The task may start with options, in any order: `rounds=N`, `reviewer=NAME` (or a comma-separated list), `model=NAME`. Strip them from the task.
+The task may start with options, in any order: `rounds=N`, `reviewer=NAME[:MODEL][,NAME[:MODEL]...]`, `model=NAME`. Strip them from the task.
 - `rounds=N`: put `AI_REVIEW_MAX_ROUNDS=N ` right before `nohup` in the command below.
-- `model=NAME`: put `AI_REVIEW_MODEL=NAME ` right before `nohup` in the command below (the model for every reviewer; leave it out to use each CLI's default).
-- `reviewer=NAME[,NAME...]`: use NAME (or the comma-separated list, no spaces) as the first ai-review argument instead of `default`. Repeated `reviewer=` options combine into one comma-separated list.
+- `model=NAME`: put `AI_REVIEW_MODEL=NAME ` right before `nohup` in the command below (a fallback model for every reviewer without its own `:MODEL`; leave it out to use each CLI's default).
+- `reviewer=NAME[:MODEL][,NAME[:MODEL]...]`: use the comma-separated list (no spaces) as the first ai-review argument instead of `default`. `:MODEL` sets that reviewer's model; only the first colon separates name from model, so `pi:sonnet:high` is reviewer pi with model sonnet:high. Repeated `reviewer=` options combine into one comma-separated list.
 
 Before changing anything, run: ai-review start
 If it reports uncommitted changes, stop and tell the user to commit or stash them first.

@@ -161,14 +161,16 @@ Put options before the task, in any order:
 /review-loop reviewer=claude fix the date parsing bug
 /review-loop reviewer=self fix the date parsing bug
 /review-loop reviewer=agy,claude fix the date parsing bug
+/review-loop reviewer=pi:openai/gpt-5.1,claude:opus fix the date parsing bug
+/review-loop reviewer=pi:openai/gpt-5.1,claude fix the date parsing bug
 /review-loop reviewer=claude rounds=8 refactor the invoice exporter
 /review-loop reviewer=pi model=openai/gpt-5.1 fix the date parsing bug
 ```
 
 | Option | Default | What it does |
 |---|---|---|
-| `reviewer=NAME[,NAME...]` | picked at install (`agy`) | Which CLI(s) review: `agy`, `claude`, `pi`, `codex` or `opencode`, or `self` for the CLI doing the task. Comma-separate several (`agy,claude`) and every one reviews each round; a round is clean only when all say `LGTM` |
-| `model=NAME` | the CLI's own default | Reviewer model, passed as `--model` to every selected reviewer (e.g. `sonnet`, `openai/gpt-5.1`, `sonnet:high` for pi). Leave it out so each CLI uses its own default |
+| `reviewer=NAME[:MODEL][,NAME[:MODEL]...]` | picked at install (`agy`) | Which CLI(s) review: `agy`, `claude`, `pi`, `codex` or `opencode`, or `self` for the CLI doing the task. Comma-separate several (`agy,claude`) and every one reviews each round; a round is clean only when all say `LGTM`. Add `:MODEL` to set that reviewer's model, e.g. `pi:openai/gpt-5.1,claude:opus`; omit it for that CLI's default |
+| `model=NAME` | the CLI's own default | Fallback reviewer model, passed as `--model` to selected reviewers that don't have their own `:MODEL` (e.g. `sonnet`, `openai/gpt-5.1`, `sonnet:high` for pi). Leave it out so each CLI uses its own default |
 | `rounds=N` | picked at install (`5`) | Maximum review rounds before the loop stops |
 
 ### Using multiple reviewers
@@ -177,14 +179,25 @@ List them with commas (no spaces), or repeat `reviewer=`:
 
 ```
 /review-loop reviewer=agy,claude add retry to the webhook handler
+/review-loop reviewer=pi:openai/gpt-5.1,claude:opus add retry to the webhook handler
+/review-loop reviewer=pi:openai/gpt-5.1,claude add retry to the webhook handler
 /review-loop reviewer=claude reviewer=self add retry to the webhook handler
 /review-loop reviewer=self,codex rounds=3 fix the invoice totals
 ```
 
-To make several reviewers the default for every task, pick them in `./install.sh` or set the environment variable/config:
+To specify models, append `:MODEL` to a reviewer. The first colon separates the name from the model, so model names that contain colons still work (`pi:sonnet:high`). A reviewer without `:MODEL` uses `model=NAME` if given, otherwise its CLI's default:
+
+```
+/review-loop reviewer=pi:openai/gpt-5.1,claude:opus fix the date parsing bug
+/review-loop reviewer=pi:openai/gpt-5.1,claude fix the date parsing bug
+/review-loop reviewer=pi,claude model=sonnet fix the date parsing bug
+```
+
+To make several reviewers the default for every task, pick them in `./install.sh` or set the environment variable/config (models can be included too):
 
 ```bash
 AI_REVIEWER=agy,claude
+AI_REVIEWER=pi:openai/gpt-5.1,claude:opus
 ```
 
 Each reviewer gets its own section in `.git/ai-review.log` and its findings are grouped under `Reviewer NAME:` in the reply. All selected reviewers see the same diff and delta each round, and a round is only clean when every reviewer says `LGTM`. Every reviewer still runs if one fails: findings from the ones that succeeded count as a reviewed round. The round is reported as unreviewed and not used up only when all reviewers fail, or when failures leave no findings because the others said `LGTM`.
@@ -274,7 +287,7 @@ To change what reviewers focus on (security, performance, house style), edit thi
 - **The cap is enforced by the script, not the model.** `ai-review start` writes the base commit to `.git/ai-review-state`, and each round appends the commit it reviewed. The round number comes from that file, not a timer, so a long fix between rounds never resets it. Only the next `ai-review start` does. It lives inside `.git`, so it's never committed.
 - **No time limit; progress updates instead.** A big review can legitimately take a long time, so it's never cut off. The worker starts `ai-review` in the background with its output in `.git/ai-review.out`, checks `.git/ai-review.log` about every 2 minutes and tells you what the reviewer is doing. `ai-review` always ends its output with `[ai-review finished]`, so the worker knows when the review is complete. An empty or failed review is reported as such, never passed off as a clean one.
 - **Live progress without noise.** `agy` streams events (`--output-format stream-json`). `ai-review` turns them into readable lines in `.git/ai-review.log` and hands the worker only the final review. `pi`, `codex` and `opencode` stream the same way (`--mode json`, `--json`, `--format json`). Reviewers are read-only: `claude` and `pi` get only read tools, `codex exec` runs in its read-only sandbox and `opencode` uses its `plan` agent. `agy` has no read-only mode that still answers in print mode (`--mode plan` stops at a plan), so it relies on the prompt. Reviewer errors also go to the log, and a review that fails doesn't use up a round. With `claude` as the reviewer, the log fills in at the end of the round instead of live.
-- **Multiple reviewers, one verdict.** `reviewer=agy,claude` (or repeated `reviewer=` options) runs each reviewer on the same diff and delta within a round. They run one after another, so progress lines never interleave and `.git/ai-review.log` stays readable with a heading per reviewer; watchers still tail that single file. Each reviewer's findings are grouped under `Reviewer NAME:` in the combined reply, and the round is only clean when every reviewer says `LGTM`. All reviewers still run if one fails, and findings from successful reviewers are handed back even when another failed. Only a round where every reviewer failed, or where failures leave no findings because the rest said `LGTM`, is reported unreviewed and left out of the round state so it can be retried.
+- **Multiple reviewers, one verdict.** `reviewer=agy,claude` (or repeated `reviewer=` options) runs each reviewer on the same diff and delta within a round, and each reviewer can have its own `:MODEL` (`reviewer=pi:openai/gpt-5.1,claude:opus`). They run one after another, so progress lines never interleave and `.git/ai-review.log` stays readable with a heading per reviewer; watchers still tail that single file. Each reviewer's findings are grouped under `Reviewer NAME:` in the combined reply, and the round is only clean when every reviewer says `LGTM`. All reviewers still run if one fails, and findings from successful reviewers are handed back even when another failed. Only a round where every reviewer failed, or where failures leave no findings because the rest said `LGTM`, is reported unreviewed and left out of the round state so it can be retried.
 - **Always runs from the repo root.** Wherever the worker calls it from, `ai-review` switches to the git root first, so the reviewer sees the whole project and no new file is missed.
 
 ## 🔌 Adding another AI
@@ -288,7 +301,7 @@ To change what reviewers focus on (security, performance, house style), edit thi
 ./test/check.sh
 ```
 
-This runs `ai-review` against a throwaway repo with a stand-in reviewer. It covers refusing a dirty start and uncommitted work, the full and since-last-review diffs, passing the task and notes, rejecting bad input, the round cap, the reset on `ai-review start`, failed reviews (not passed off as reviews, and retryable), amended commits, read-only reviewer flags, multiple reviewers in one round (grouped findings, all-LGTM, deduplication, failure handling), and the installed defaults.
+This runs `ai-review` against a throwaway repo with a stand-in reviewer. It covers refusing a dirty start and uncommitted work, the full and since-last-review diffs, passing the task and notes, rejecting bad input, the round cap, the reset on `ai-review start`, failed reviews (not passed off as reviews, and retryable), amended commits, read-only reviewer flags, multiple reviewers in one round (grouped findings, per-reviewer and fallback models, all-LGTM, deduplication, failure handling), and the installed defaults.
 
 ## ⚠️ Known limits
 

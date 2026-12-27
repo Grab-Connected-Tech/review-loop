@@ -10,6 +10,7 @@ mkdir "$tmp/stub" "$tmp/repo"
 # It starts with a non-JSON line, like an update notice, and exits 1 after its output if $STUB_FAIL is set.
 cat > "$tmp/stub/agy" <<'EOF'
 #!/bin/bash
+echo "$*" > "$STUB_AGY_ARGS"
 r="${STUB_OUT-${@: -1}}"
 echo "A new version of agy is available"
 jq -cn --arg r "$r" '{event:"step_update",step_update:{step_type:"agent_response",state:"ACTIVE",text_delta:$r}},
@@ -47,6 +48,7 @@ jq -cn --arg r "${@: -1}" '{type:"step_start"},{type:"text",part:{text:"Reading 
 EOF4
 chmod +x "$tmp/stub/"*
 export STUB_ARGS="$tmp/pi-args"
+export STUB_AGY_ARGS="$tmp/agy-args"
 export PATH="$tmp/stub:$PATH"
 # Ignore the user's installed defaults; the config case below writes its own.
 export XDG_CONFIG_HOME="$tmp/cfg"
@@ -170,6 +172,19 @@ grep -q "· claude,agy ·" .git/ai-review.log || fail "default in a list did not
 "$script" agy,bogus t >/dev/null 2>&1 && fail "unknown reviewer in list accepted"
 "$script" agy, t >/dev/null 2>&1 && fail "empty reviewer in list accepted"
 
+# Per-reviewer models: a reviewer can have its own model, others fall back to AI_REVIEW_MODEL or their CLI default.
+"$script" start >/dev/null; c --allow-empty -m "multi models"
+out=$(AI_REVIEW_MODEL=fallback "$script" agy:agy-model,claude t)
+grep -q -- "--model agy-model" "$STUB_AGY_ARGS" || fail "per-reviewer model not passed to agy"
+grep -q -- "--model fallback" "$STUB_ARGS" || fail "fallback model not passed to reviewer without own model"
+grep -q "· agy (agy-model),claude (fallback) ·" .git/ai-review.log || fail "per-reviewer models missing from log header"
+c --allow-empty -m "multi models 2"
+"$script" agy,claude:claude-model t >/dev/null
+grep -q -- "--model" "$STUB_AGY_ARGS" && fail "model passed to reviewer with no model configured"
+grep -q -- "--model claude-model" "$STUB_ARGS" || fail "per-reviewer claude model not passed"
+grep -q "· agy,claude (claude-model) ·" .git/ai-review.log || fail "single per-reviewer model missing from log header"
+"$script" agy: t >/dev/null 2>&1 && fail "empty per-reviewer model accepted"
+
 # `default` reads the installed config; the environment still wins over it.
 mkdir -p "$tmp/cfg/review-loop"
 printf 'AI_REVIEWER=${AI_REVIEWER:-pi}\nAI_REVIEW_MAX_ROUNDS=${AI_REVIEW_MAX_ROUNDS:-9}\n' > "$tmp/cfg/review-loop/config"
@@ -261,6 +276,8 @@ await commands.get("review-loop").handler("reviewer=bogus fix bug", ctx);
 assert.equal(sentUser.length, 0);
 await commands.get("review-loop").handler("reviewer=agy, fix bug", ctx);
 assert.equal(sentUser.length, 0);
+await commands.get("review-loop").handler("reviewer=agy: fix bug", ctx);
+assert.equal(sentUser.length, 0);
 await commands.get("review-loop").handler("model= fix bug", ctx);
 assert.equal(sentUser.length, 0);
 
@@ -325,9 +342,10 @@ idle = false;
 await handlers.get("agent_end")(assistantDone("stopped"), ctx);
 assert.equal(sentUser.length, 6);
 
-// Repeated reviewer options combine into a list, and an all-LGTM round ends cleanly.
+// Repeated reviewer options combine into a list, per-reviewer models pass through,
+// and an all-LGTM round ends cleanly.
 idle = true;
-await commands.get("review-loop").handler("reviewer=claude reviewer=self add c", ctx);
+await commands.get("review-loop").handler("reviewer=claude:opus reviewer=self:sonnet add c", ctx);
 assert.equal(sentUser.length, 7);
 writeFileSync(join(repoDir, "c.txt"), "ok\n");
 execFileSync("git", ["add", "-A"], { cwd: repoDir });
@@ -338,7 +356,8 @@ await handlers.get("agent_end")(assistantDone("committed c"), ctx);
 assert.equal(sentUser.length, 7);
 assert.equal(sentMsg.length, 2);
 assert.match(sentMsg[1].msg.content, /LGTM/);
-assert.match(readFileSync(join(repoDir, ".git/ai-review.log"), "utf8"), /· claude,pi ·/);
+assert.match(readFileSync(join(repoDir, ".git/ai-review.log"), "utf8"), /· claude \(opus\),pi \(sonnet\) ·/);
+assert.match(readFileSync(process.env.STUB_ARGS, "utf8"), /--model sonnet/);
 
 await handlers.get("session_shutdown")({}, ctx);
 NODE

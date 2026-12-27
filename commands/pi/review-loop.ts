@@ -65,10 +65,13 @@ function emptyState(): LoopState {
 
 function parseCommandArgs(raw: string): ParsedArgs {
   let rest = raw.trim();
-  const reviewers: string[] = [];
+  const reviewerSpecs: { name: string; model?: string }[] = [];
   let model: string | undefined;
   let rounds: string | undefined;
-  const currentReviewer = () => (reviewers.length > 0 ? reviewers.join(",") : "default");
+  const currentReviewer = () =>
+    reviewerSpecs.length > 0
+      ? reviewerSpecs.map((r) => (r.model ? `${r.name}:${r.model}` : r.name)).join(",")
+      : "default";
 
   while (rest.length > 0) {
     const match = rest.match(/^(rounds|reviewer|model)=(\S*)(?:\s+([\s\S]*))?$/);
@@ -95,15 +98,37 @@ function parseCommandArgs(raw: string): ParsedArgs {
             error: "Option reviewer= has an empty reviewer name.",
           };
         }
-        const resolved = part === "self" ? "pi" : part;
-        if (!ALLOWED_REVIEWERS.has(resolved)) {
+        const colon = part.indexOf(":");
+        const rawName = colon >= 0 ? part.slice(0, colon) : part;
+        const reviewerModel = colon >= 0 ? part.slice(colon + 1) : undefined;
+        if (!rawName) {
           return {
             reviewer: currentReviewer(),
             task: "",
-            error: `Unknown reviewer: ${part} (use default, self, agy, claude, pi, codex, or opencode, separated by commas for several reviewers).`,
+            error: "Option reviewer= has an empty reviewer name.",
           };
         }
-        if (!reviewers.includes(resolved)) reviewers.push(resolved);
+        if (reviewerModel === "") {
+          return {
+            reviewer: currentReviewer(),
+            task: "",
+            error: `Model for reviewer '${rawName}' cannot be empty.`,
+          };
+        }
+        const name = rawName === "self" ? "pi" : rawName;
+        if (!ALLOWED_REVIEWERS.has(name)) {
+          return {
+            reviewer: currentReviewer(),
+            task: "",
+            error: `Unknown reviewer: ${rawName} (use default, self, agy, claude, pi, codex, or opencode, optionally NAME:MODEL; separate several reviewers with commas).`,
+          };
+        }
+        const existing = reviewerSpecs.find((r) => r.name === name);
+        if (existing) {
+          if (reviewerModel && !existing.model) existing.model = reviewerModel;
+        } else {
+          reviewerSpecs.push({ name, model: reviewerModel });
+        }
       }
     } else if (key === "model") {
       model = value;
@@ -118,7 +143,7 @@ function parseCommandArgs(raw: string): ParsedArgs {
       model,
       rounds,
       task: "",
-      error: "Missing task. Usage: /review-loop [reviewer=NAME[,NAME...]] [model=NAME] [rounds=N] <task>",
+      error: "Missing task. Usage: /review-loop [reviewer=NAME[:MODEL][,NAME[:MODEL]...]] [model=NAME] [rounds=N] <task>",
     };
   }
 

@@ -129,11 +129,18 @@ for i in 0 1 2 3 4; do if [ "${found[i]}" = 1 ]; then revs+=("$i"); fi; done
 current=$( [ -f "$cfg" ] && . "$cfg"; echo "${AI_REVIEWER:-}")
 rsel=()
 for j in "${!revs[@]}"; do rsel[j]=0; done
+id_model=()
 if [ -n "$current" ]; then
   IFS=',' read -r -a cur_names <<< "$current"
-  for name in "${cur_names[@]}"; do
+  for entry in "${cur_names[@]}"; do
+    name="${entry%%:*}"
+    model=""
+    if [ "$name" != "$entry" ]; then model="${entry#*:}"; fi
     for j in "${!revs[@]}"; do
-      if [ "${ids[${revs[j]}]}" = "$name" ]; then rsel[j]=1; fi
+      if [ "${ids[${revs[j]}]}" = "$name" ]; then
+        rsel[j]=1
+        if [ -n "$model" ]; then id_model[${revs[j]}]="$model"; fi
+      fi
     done
   done
 fi
@@ -159,7 +166,12 @@ if $tty; then
 fi
 reviewer=""
 for j in "${!revs[@]}"; do
-  if [ "${rsel[j]}" = 1 ]; then reviewer="${reviewer:+$reviewer,}${ids[${revs[j]}]}"; fi
+  if [ "${rsel[j]}" = 1 ]; then
+    entry="${ids[${revs[j]}]}"
+    model="${id_model[${revs[j]}]:-}"
+    if [ -n "$model" ]; then entry="$entry:$model"; fi
+    reviewer="${reviewer:+$reviewer,}$entry"
+  fi
 done
 
 rounds=$( [ -f "$cfg" ] && . "$cfg"; echo "${AI_REVIEW_MAX_ROUNDS:-5}")

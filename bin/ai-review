@@ -1,8 +1,8 @@
 #!/bin/bash
 # usage: ai-review start                      before changing anything: records where the task begins
-#        ai-review <default|agy|claude|pi|codex|opencode>[,NAME...] "<original task>" ["notes from previous rounds"]
-# env:   AI_REVIEWER (what `default` means, default agy; may also be a comma-separated list),
-#        AI_REVIEW_MODEL (every reviewer's --model, default: each CLI's own default),
+#        ai-review <default|agy|claude|pi|codex|opencode>[:MODEL][,NAME[:MODEL]...] "<original task>" ["notes from previous rounds"]
+# env:   AI_REVIEWER (what `default` means, default agy; may also be a comma-separated list with optional :MODEL),
+#        AI_REVIEW_MODEL (fallback --model for reviewers without their own :MODEL, default: each CLI's own default),
 #        AI_REVIEW_MAX_ROUNDS (default 5)
 #        Defaults for these come from ~/.config/review-loop/config (written by install.sh); the environment wins.
 # Watch a review live: tail -f .git/ai-review.log
@@ -16,8 +16,6 @@ reviewer="${1:-default}"
 task="${2:-}"
 notes="${3:-}"
 max="${AI_REVIEW_MAX_ROUNDS:-5}"
-model=()
-[ -n "${AI_REVIEW_MODEL:-}" ] && model=(--model "$AI_REVIEW_MODEL")
 
 cd "$(git rev-parse --show-toplevel)"
 gitdir="$(git rev-parse --git-dir)"
@@ -40,42 +38,72 @@ fi
 [ -n "$task" ] || { echo "missing task: ai-review <reviewer> \"<original task>\" [notes]" >&2; exit 1; }
 [[ "$max" =~ ^[1-9][0-9]*$ ]] || { echo "AI_REVIEW_MAX_ROUNDS must be a positive integer, got: $max" >&2; exit 1; }
 
-# A reviewer argument can be a comma-separated list. Each name is validated and deduplicated,
-# so `reviewer=agy,claude` runs both on every round. `default` (also inside a list) expands to
-# AI_REVIEWER, which may itself list several CLIs.
+# A reviewer argument can be a comma-separated list, each `name` or `name:model`. Each name is
+# validated and deduplicated, so `reviewer=agy,claude` runs both on every round. `default` (also
+# inside a list) expands to AI_REVIEWER, which may itself list several CLIs and models.
 reviewers=()
+reviewer_models=()
 add_reviewer() {
-  local name="$1" existing
+  local name="$1" model="${2:-}" existing i=0
   case "$name" in
     agy|claude|pi|codex|opencode) ;;
     *) echo "unknown reviewer: $name" >&2; exit 1 ;;
   esac
   for existing in ${reviewers[@]+"${reviewers[@]}"}; do
-    [ "$existing" = "$name" ] && return 0
+    if [ "$existing" = "$name" ]; then
+      if [ -n "$model" ] && [ -z "${reviewer_models[$i]:-}" ]; then
+        reviewer_models[$i]="$model"
+      fi
+      return 0
+    fi
+    i=$((i + 1))
   done
   reviewers+=("$name")
+  reviewer_models+=("$model")
 }
 add_reviewer_list() {
-  local list="$1," depth="$2" entry
+  local list="$1," depth="$2" inherited_model="${3:-}" entry name model
   while [ -n "$list" ]; do
     entry="${list%%,*}"
     list="${list#*,}"
     if [ -z "$entry" ]; then
       echo "unknown reviewer: (empty name in list '$1')" >&2; exit 1
     fi
-    if [ "$entry" = default ]; then
+    name="${entry%%:*}"
+    if [ "$name" != "$entry" ]; then
+      model="${entry#*:}"
+      if [ -z "$model" ]; then
+        echo "model for reviewer '$name' cannot be empty" >&2; exit 1
+      fi
+    else
+      model="$inherited_model"
+    fi
+    if [ "$name" = default ]; then
       if [ "$depth" -gt 0 ]; then
-        add_reviewer_list "${AI_REVIEWER:-agy}" $((depth - 1))
+        add_reviewer_list "${AI_REVIEWER:-agy}" $((depth - 1)) "$model"
       else
         echo "unknown reviewer: default" >&2; exit 1
       fi
     else
-      add_reviewer "$entry"
+      add_reviewer "$name" "$model"
     fi
   done
 }
 add_reviewer_list "$reviewer" 1
-reviewer=$(IFS=,; echo "${reviewers[*]}")
+reviewer=""
+reviewer_display=""
+for i in "${!reviewers[@]}"; do
+  name="${reviewers[$i]}"
+  if [ -n "${reviewer_models[$i]:-}" ]; then
+    rmodel="${reviewer_models[$i]}"
+  else
+    rmodel="${AI_REVIEW_MODEL:-}"
+  fi
+  reviewer="${reviewer:+$reviewer,}$name"
+  label="$name"
+  [ -n "$rmodel" ] && label="$name ($rmodel)"
+  reviewer_display="${reviewer_display:+$reviewer_display,}$label"
+done
 
 base=$(head -1 "$state" 2>/dev/null || true)
 if [ -z "$base" ] || ! git merge-base --is-ancestor "$base" HEAD 2>/dev/null; then
@@ -143,7 +171,7 @@ ${notes:-none}"
 log="$gitdir/ai-review.log"
 events="$gitdir/ai-review.events.jsonl"
 (( round == 1 )) && : > "$log"
-printf '\n===== round %s/%s · %s%s · %s =====\n' "$round" "$max" "$reviewer" "${AI_REVIEW_MODEL:+ ($AI_REVIEW_MODEL)}" "$(date '+%H:%M:%S')" >> "$log"
+printf '\n===== round %s/%s · %s · %s =====\n' "$round" "$max" "$reviewer_display" "$(date '+%H:%M:%S')" >> "$log"
 
 # ${model[@]+...}: bash 3.2 (macOS) treats an empty array as unset under `set -u`.
 # Writes live progress and reviewer errors to $log and prints only the final review on stdout.
@@ -201,9 +229,17 @@ echo "[review round $round/$max]"
 reviewer_count=${#reviewers[@]}
 results=()
 failed=()
-for name in "${reviewers[@]}"; do
+for i in "${!reviewers[@]}"; do
+  name="${reviewers[$i]}"
+  if [ -n "${reviewer_models[$i]:-}" ]; then
+    rmodel="${reviewer_models[$i]}"
+  else
+    rmodel="${AI_REVIEW_MODEL:-}"
+  fi
+  model=()
+  [ -n "$rmodel" ] && model=(--model "$rmodel")
   if (( reviewer_count > 1 )); then
-    printf '\n----- reviewer %s -----\n' "$name" >> "$log"
+    printf '\n----- reviewer %s%s -----\n' "$name" "${rmodel:+ ($rmodel)}" >> "$log"
   fi
   if ! out=$(run_reviewer "$name") || [ -z "$(printf '%s' "$out" | tr -d '[:space:]')" ]; then
     failed+=("$name")
